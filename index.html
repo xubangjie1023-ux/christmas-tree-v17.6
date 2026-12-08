@@ -111,6 +111,7 @@
   }
   .ver{left:clamp(14px,2vw,26px);}
   .sig{right:clamp(14px,2vw,26px);}
+  #file{display:none;}
   @media (max-width:560px){
     .sig{display:none;}
     .panel button{padding:8px 13px;font-size:10.5px;letter-spacing:.1em;}
@@ -135,8 +136,10 @@
       <button data-theme="aurora">极光森林</button>
       <button data-theme="rose">暖金颂歌</button>
       <button id="sound">♪ 铃儿响叮当</button>
+      <button id="photo">＋ 挂照片</button>
+      <input id="file" type="file" accept="image/*" multiple hidden />
     </div>
-    <div class="hint">拖动旋转 · 双击点亮 · 滚轮缩放</div>
+    <div class="hint">拖动旋转 · 双指捏合缩放 · 双击点亮</div>
   </div>
 </div>
 
@@ -162,6 +165,12 @@
   var rot = 0.5, tilt = 0.16, spin = reduceMotion ? 0 : 1;
   var drag = false, lastX = 0, lastY = 0, spinVel = 0;
   var pulse = 0, T = 0;
+
+  /* 多指手势 */
+  var pointers = new Map();
+  var pinchDist = 0, pinchZoom0 = 1, pinchMid = null;
+  /* 照片挂饰 */
+  var photos = [];
 
   var CFG = {
     points: isSmall ? 900 : 1900,
@@ -539,6 +548,151 @@
     c.restore();
   }
 
+  /* —— 照片挂饰 —— */
+  function roundRect(c, x, y, w, h, r) {
+    c.moveTo(x + r, y);
+    c.lineTo(x + w - r, y);
+    c.quadraticCurveTo(x + w, y, x + w, y + r);
+    c.lineTo(x + w, y + h - r);
+    c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    c.lineTo(x + r, y + h);
+    c.quadraticCurveTo(x, y + h, x, y + h - r);
+    c.lineTo(x, y + r);
+    c.quadraticCurveTo(x, y, x + r, y);
+    c.closePath();
+  }
+
+  var PHOTO_KEY = 'christmas-tree-17.6/photos';
+  var photoSrcs = [];
+
+  function makePhoto(img, i) {
+    var h = 0.30 + (i % 4) * 0.12;
+    var rmax = 0.60 * Math.pow(1 - h, 0.96);
+    var ang = 0.9 + i * 1.85;
+    return {
+      img: img,
+      x: Math.cos(ang) * rmax * 0.99,
+      y: -1 + 2 * h,
+      z: Math.sin(ang) * rmax * 0.99,
+      size: 0.27,
+      ph: Math.random() * 6.283
+    };
+  }
+
+  function rebuildPhotos() {
+    photos.length = 0;
+    photoSrcs.forEach(function (src, idx) {
+      var img = new Image();
+      img.onload = function () { photos.push(makePhoto(img, idx)); };
+      img.src = src;
+    });
+  }
+
+  function addSrc(src) {
+    photoSrcs.push(src);
+    if (photoSrcs.length > 5) photoSrcs.shift();
+    try { localStorage.setItem(PHOTO_KEY, JSON.stringify(photoSrcs)); } catch (err) {}
+    rebuildPhotos();
+  }
+
+  /* 压缩到 640px 以内，避免占满本地存储 */
+  function compress(img, cb) {
+    var m = Math.max(img.width, img.height) || 1;
+    var sc = Math.min(1, 640 / m);
+    var cw = Math.max(1, Math.round(img.width * sc));
+    var ch = Math.max(1, Math.round(img.height * sc));
+    var cn = document.createElement('canvas');
+    cn.width = cw; cn.height = ch;
+    cn.getContext('2d').drawImage(img, 0, 0, cw, ch);
+    var out = null;
+    try { out = cn.toDataURL('image/jpeg', 0.82); } catch (err) { out = null; }
+    cb(out);
+  }
+
+  function paintPhotos(c, k) {
+    if (!photos.length) return;
+    c.save();
+    c.setTransform(k, 0, 0, k, 0, 0);
+
+    for (var i = 0; i < photos.length; i++) {
+      var o = photos[i];
+      proj(o.x, o.y, o.z);
+      var p = P[2], sx = P[0], sy = P[1];
+      var s = o.size * S * p * zoom;
+      if (s < 10) continue;
+
+      var d = (p - 0.72) / 0.64;
+      d = d < 0 ? 0 : d > 1 ? 1 : d;
+      var a = 0.30 + 0.70 * d;
+      var sway = Math.sin(T * 0.9 + o.ph) * s * 0.02;
+      var r = s / 2;
+
+      // 暖光
+      c.globalCompositeOperation = 'lighter';
+      var g = c.createRadialGradient(sx, sy + sway, 0, sx, sy + sway, s * 1.05);
+      g.addColorStop(0, 'rgba(255,226,168,' + (0.26 * a) + ')');
+      g.addColorStop(0.5, 'rgba(255,198,118,' + (0.10 * a) + ')');
+      g.addColorStop(1, 'rgba(255,186,96,0)');
+      c.fillStyle = g;
+      c.beginPath();
+      c.arc(sx, sy + sway, s * 1.05, 0, 6.2832);
+      c.fill();
+
+      // 外描边光环
+      c.globalCompositeOperation = 'source-over';
+      c.globalAlpha = a * 0.75;
+      c.strokeStyle = 'rgba(255,236,196,0.4)';
+      c.lineWidth = Math.max(0.8, s * 0.014);
+      c.beginPath();
+      roundRect(c, sx - r - s * 0.06, sy + sway - r - s * 0.06, s + s * 0.12, s + s * 0.12, s * 0.14);
+      c.stroke();
+
+      // 照片
+      c.save();
+      c.globalAlpha = a;
+      c.beginPath();
+      roundRect(c, sx - r, sy + sway - r, s, s, s * 0.09);
+      c.clip();
+      var sa = Math.min(o.img.width, o.img.height);
+      c.drawImage(o.img,
+        (o.img.width - sa) / 2, (o.img.height - sa) / 2, sa, sa,
+        sx - r, sy + sway - r, s, s);
+      var vg = c.createLinearGradient(sx - r, sy + sway - r, sx - r, sy + sway + r);
+      vg.addColorStop(0, 'rgba(0,0,0,0)');
+      vg.addColorStop(1, 'rgba(0,0,0,0.16)');
+      c.fillStyle = vg;
+      c.fillRect(sx - r, sy + sway - r, s, s);
+      c.restore();
+
+      // 相纸内白边
+      c.globalAlpha = a * 0.55;
+      c.strokeStyle = 'rgba(255,255,255,0.55)';
+      c.lineWidth = Math.max(1, s * 0.018);
+      c.beginPath();
+      roundRect(c, sx - r + c.lineWidth, sy + sway - r + c.lineWidth,
+        s - c.lineWidth * 2, s - c.lineWidth * 2, s * 0.08);
+      c.stroke();
+
+      // 金框
+      c.globalAlpha = a;
+      c.strokeStyle = 'rgba(238,206,146,0.95)';
+      c.lineWidth = Math.max(1.2, s * 0.032);
+      c.beginPath();
+      roundRect(c, sx - r, sy + sway - r, s, s, s * 0.09);
+      c.stroke();
+
+      // 挂钩
+      c.globalAlpha = a * 0.5;
+      c.strokeStyle = 'rgba(238,206,146,0.8)';
+      c.lineWidth = Math.max(0.8, s * 0.012);
+      c.beginPath();
+      c.moveTo(sx, sy + sway - r - s * 0.06);
+      c.lineTo(sx, sy + sway - r - s * 0.20);
+      c.stroke();
+    }
+    c.restore();
+  }
+
   var last = performance.now();
 
   function frame(now) {
@@ -578,6 +732,7 @@
     /* 清晰层 */
     paintTree(ctx, DPR, false);
     paintStar(ctx, DPR);
+    paintPhotos(ctx, DPR);
 
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
@@ -618,12 +773,56 @@
     }
   });
 
+  /* —— 拖动旋转 / 双指捏合缩放 —— */
+  function plist() {
+    var a = [];
+    pointers.forEach(function (v) { a.push(v); });
+    return a;
+  }
+  function midOf(l) {
+    return { x: (l[0].x + l[1].x) / 2, y: (l[0].y + l[1].y) / 2 };
+  }
+  function distOf(l) {
+    var dx = l[0].x - l[1].x, dy = l[0].y - l[1].y;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
   cv.addEventListener('pointerdown', function (e) {
-    drag = true; lastX = e.clientX; lastY = e.clientY;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { if (cv.setPointerCapture) cv.setPointerCapture(e.pointerId); } catch (err) {}
     document.body.classList.add('dragging');
-    if (cv.setPointerCapture) { try { cv.setPointerCapture(e.pointerId); } catch (err) {} }
+
+    if (pointers.size >= 2) {
+      drag = false;
+      var l = plist();
+      pinchDist = distOf(l);
+      pinchZoom0 = zoom;
+      pinchMid = midOf(l);
+    } else {
+      drag = true;
+      lastX = e.clientX; lastY = e.clientY;
+    }
   });
+
   window.addEventListener('pointermove', function (e) {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    var l = plist();
+    if (l.length >= 2) {
+      var dd = distOf(l);
+      if (pinchDist > 6) {
+        zoom = Math.max(0.55, Math.min(2.6, pinchZoom0 * (dd / pinchDist)));
+      }
+      var mid = midOf(l);
+      if (pinchMid) {
+        rot += (mid.x - pinchMid.x) * 0.005;
+        tilt = Math.max(-0.30, Math.min(0.60, tilt + (mid.y - pinchMid.y) * 0.0022));
+      }
+      pinchMid = mid;
+      return;
+    }
+
     if (!drag) return;
     var dx = e.clientX - lastX, dy = e.clientY - lastY;
     lastX = e.clientX; lastY = e.clientY;
@@ -631,21 +830,54 @@
     spinVel = dx * 0.6;
     tilt = Math.max(-0.30, Math.min(0.60, tilt + dy * 0.0032));
   });
-  window.addEventListener('pointerup', function () {
-    drag = false;
-    document.body.classList.remove('dragging');
-  });
-  window.addEventListener('pointercancel', function () {
-    drag = false;
-    document.body.classList.remove('dragging');
-  });
 
+  function endPointer(e) {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) { pinchDist = 0; pinchMid = null; }
+    if (pointers.size === 1) {
+      var rest = plist()[0];
+      drag = true; lastX = rest.x; lastY = rest.y;
+    }
+    if (pointers.size === 0) {
+      drag = false;
+      document.body.classList.remove('dragging');
+    }
+  }
+  window.addEventListener('pointerup', endPointer);
+  window.addEventListener('pointercancel', endPointer);
+
+  /* 滚轮 / 触控板捏合 */
   cv.addEventListener('wheel', function (e) {
     e.preventDefault();
-    zoom = Math.max(0.62, Math.min(1.9, zoom - e.deltaY * 0.0009));
+    var k = e.ctrlKey ? 0.012 : 0.0009;   // 触控板双指捏合会带 ctrlKey
+    zoom = Math.max(0.55, Math.min(2.6, zoom - e.deltaY * k));
   }, { passive: false });
 
   cv.addEventListener('dblclick', function () { pulse = 1; });
+
+  /* —— 上传照片 —— */
+  var fileInput = document.getElementById('file');
+  document.getElementById('photo').addEventListener('click', function () {
+    fileInput.value = '';
+    fileInput.click();
+  });
+  fileInput.addEventListener('change', function () {
+    var files = Array.prototype.slice.call(fileInput.files || [], 0, 5);
+    files.forEach(function (f) {
+      if (!f || !/^image\//.test(f.type)) return;
+      var fr = new FileReader();
+      fr.onload = function () {
+        var img = new Image();
+        img.onload = function () {
+          compress(img, function (data) {
+            if (data) addSrc(data);
+          });
+        };
+        img.src = fr.result;
+      };
+      fr.readAsDataURL(f);
+    });
+  });
 
   /* ============================================================
      8. 铃儿响叮当
@@ -740,6 +972,16 @@
 
   resize();
   build();
+
+  /* 恢复上次挂上的照片 */
+  try {
+    var saved = JSON.parse(localStorage.getItem(PHOTO_KEY) || '[]');
+    if (saved && saved.length) {
+      photoSrcs = saved.slice(-5);
+      rebuildPhotos();
+    }
+  } catch (err) {}
+
   requestAnimationFrame(frame);
 })();
 </script>
